@@ -98,23 +98,29 @@ void interface(){
     }
 }
 
-/*Decide a qtd de massas/recheio/coberturas que estarao disponiveis na fase. 
-Aleatoriamente escolhe os tipos a serem monstrados ao jogador
-*/
-void gerarMenu(int nroMassa, int nroRecheio, int nroCober){
-    
+
+// ===================== ENTRADA =====================
+// Uma unica thread le o teclado; assim o produtor nunca fica preso no cin.
+mutex mtxEntrada;
+condition_variable cvEntrada;
+queue<string> linhas;
+atomic<bool> entradaFechada{false};
+
+void lerTeclado() {
+    string s;
+    while (getline(cin, s)) {
+        lock_guard<mutex> l(mtxEntrada);
+        linhas.push(s);
+        cvEntrada.notify_one();
+    }
+    entradaFechada = true;
 }
 
-
- void iniciarFase() {
-        ++fase;
-        cardapio_ = Cardapio::gerar(fase_, gerador_);
-        clientesDaFase_ = clientesNaFase(fase_);
-        gerados_ = 0;
-        resolvidos_ = 0;
-        clientes_.clear();
-        produtor_.limparTigela();
-        proximaChegada_ = steady_clock::now() + milliseconds(1500);
-        estado_ = Estado::Jogando;
-        registrar("Fase " + std::to_string(fase_) + " começou! Memorize o novo cardápio.");
+bool proximaLinha(string& s, int ms) {
+    unique_lock<mutex> l(mtxEntrada);
+    if (!cvEntrada.wait_for(l, chrono::milliseconds(ms), [] { return !linhas.empty(); }))
+        return false;
+    s = linhas.front();
+    linhas.pop();
+    return true;
 }
