@@ -1,9 +1,8 @@
 #include "fase.h"
 #include "consumidor.h"
 #include "entrada.h"
-#include "menu.h"
 #include "produtor.h"
-#include "tela.h"
+#include "interface.h"
 #include <thread>
 #include <vector>
 using namespace std;

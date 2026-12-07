@@ -1,5 +1,5 @@
 #include "consumidor.h"
-#include "tela.h"
+#include "interface.h"
 #include <algorithm>
 using namespace std;
 

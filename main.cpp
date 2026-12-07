@@ -1,7 +1,7 @@
 #include "estado.h"
 #include "entrada.h"
 #include "fase.h"
-#include "tela.h"
+#include "interface.h"
 #include <cstdlib>
 #include <iostream>
 #include <thread>

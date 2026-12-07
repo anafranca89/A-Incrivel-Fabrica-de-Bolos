@@ -1,126 +1,117 @@
+#include "interface.h"
+#include <algorithm>
 #include <iostream>
-#include <vector>
-#include <thread>
+#include <map>
+#include <mutex>
 using namespace std;
 
-int vida; // se chega a 0 interrompe o jogo na hora (tem que verificar cada vez q perde se é =0)
-int pontuacao;
-int faseAtual;
-int full[N]; // um estoque pra cada tipo (n maximo q vamos decidir)
-int empty;
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#undef interface
+#else
+#include <sys/ioctl.h>
+#include <unistd.h>
+#endif
 
+static mutex mtxTela;
+void imprimir(const string& s) { lock_guard<mutex> l(mtxTela); cout << s << endl; }
 
-_ _ _ _ _ _ _ _ _ 
+struct Cliente { string pedido; Relogio::time_point limite; };
+static map<int, Cliente> naLoja;      // protegido por mtxTela; ordenado por chegada
+static int linhaPainel = 1;           // linha da tela onde o painel comeca
+static int vagasPainel = 0;           // = maximo de clientes simultaneos da fase
+static int linhaMensagens = 1;        // primeira linha abaixo do painel
+static vector<int> estoqueTela;       // copia do estoque p/ desenhar; protegida por mtxTela
 
-b chocolate r chocolate - - - - 
-b morango r morango - - - -
-b cenoura r chocolare -
+// chamar SEGURANDO sem_mutex, logo depois de alterar o estoque
+void copiarEstoque() { lock_guard<mutex> l(mtxTela); estoqueTela = estoque; }
 
-condicao pra produzir X: empty > 0
-down empty
-up full[X]
-
-condicao pra comprar X: full[X] > 0
-down full[X]
-up empty
-
-
-void fase(){
-    int nroMaxEstoque; // fixo
-    int duracaoFase; //fixo
-
-    // parametros q determinam a dificuldade da fase
-    int paciencia;
-    int nroMaxConsumidores;
-    int nroMaxMassas;
-    int nroMaxRecheios;
-    int nroMaxCoberturas;
-    int pontosBase;
-    int bonusMaximo;
-    int tempoTravarProdutor
-    int timeoutMutex;
-
-
-    
-
-    gerarDificuldade(faseAtual, &paciencia, &nroMaxConsumidores
-                    &nroMaxMassas, &nroMaxRecheios, &nroMaxCoberturas);
-        // a depender do numero de faseAtual, essa funcao precisará gerar valores
-        // (ou atribuir pre determinado pos nós) a todos esses parâmetros de dificuldade
-
-
-    gerarMenu(nroMaxMassas, nroMaxRecheios, nroMaxCoberturas); // fernanda
-        // essa função precisará gerar o menu atual da fase
-        // escolher massas disponiveis
-        // escolher recheios
-        // escolher cobertura
-        // poe tudo em um vetor de strings e embaralha. mantem vetor original
-        // pra passar pro consumidor pra ele decidir (porque sabemos os intervalos)
-
-        // bolo de chocolate
-        // bolo de coco
-        // bolo de morango
-        // bolo de laranja
-        // bolo de cenoura
-        // ...
-
-        // recheio de brigadeiro
-        // recheio de nutella
-        // recheio de coco 
-        // recheio de ninho
-        // ...
-
-        // cobertura de confete
-        // cobertura de pasta americana
-        // cobertura de ganache
-        // ...
-
-        // numeros unicos atribuidos aleatoriamente por rodada 
-        // player digita de 1 a 3 numeros. massa sempre é obrigatório
-    
-
-    // menu
-    // receita
-
-    // criar threads de produtor e consumidor
-
-    // fechar todas a threads
-
-
+// altura da janela do terminal (1000 se nao der para medir)
+int alturaTerminal() {
+#ifdef _WIN32
+    CONSOLE_SCREEN_BUFFER_INFO i;
+    if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &i))
+        return i.srWindow.Bottom - i.srWindow.Top + 1;
+#else
+    winsize w;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) == 0 && w.ws_row > 0) return w.ws_row;
+#endif
+    return 1000;
 }
 
-void interface(){
-    
-    // reinicializar estoque;
-    
-    while(true){
-        fase();
+void desenharPainel() {
+    lock_guard<mutex> l(mtxTela);
+    if (alturaTerminal() < linhaMensagens + 2) return;   // nao cabe: nao desenha
+    cout << "\0337";           // salva o cursor (onde o jogador digita)
+    int linha = linhaPainel;
+    auto escrever = [&](const string& s) {
+        cout << "\033[" << linha++ << ";1H\033[2K" << s;
+    };
+    escrever("CLIENTES ESPERANDO | Vidas: " + to_string(max(0, vida.load())) +
+             " | Pontos: " + to_string(pontuacao.load()));
+    auto it = naLoja.begin();
+    for (int i = 0; i < vagasPainel; i++) {
+        if (it == naLoja.end()) { escrever("  -"); continue; }
+        auto ms = chrono::duration_cast<chrono::milliseconds>(it->second.limite - Relogio::now()).count();
+        escrever("  Cliente " + to_string(it->first) + " [" +
+                 to_string(max<long long>(0, (ms + 999) / 1000)) + "s] " + it->second.pedido);
+        ++it;
     }
+    escrever("ESTOQUE (" + to_string(estoqueTela.size()) + "/" + to_string(N_ESTOQUE) + ")");
+    for (int i = 0; i < N_ESTOQUE; i++)
+        escrever(i < (int)estoqueTela.size() ? "  - " + nomeDe(estoqueTela[i]) : "  -");
+    escrever("----------------------------------------");
+    cout << "\0338" << flush;  // volta o cursor
 }
 
+// apaga tudo abaixo do painel e poe o cursor la
+void limparMensagens() {
+    lock_guard<mutex> l(mtxTela);
+    cout << "\033[" << linhaMensagens << ";1H\033[J" << flush;
+}
 
-// ===================== ENTRADA =====================
-// Uma unica thread le o teclado; assim o produtor nunca fica preso no cin.
-mutex mtxEntrada;
-condition_variable cvEntrada;
-queue<string> linhas;
-atomic<bool> entradaFechada{false};
+void adicionarCliente(int id, const string& pedido, Relogio::time_point limite) {
+    lock_guard<mutex> l(mtxTela);
+    naLoja[id] = {pedido, limite};
+}
 
-void lerTeclado() {
-    string s;
-    while (getline(cin, s)) {
-        lock_guard<mutex> l(mtxEntrada);
-        linhas.push(s);
-        cvEntrada.notify_one();
+void removerCliente(int id) {
+    lock_guard<mutex> l(mtxTela);
+    naLoja.erase(id);
+}
+
+void mostrarMenu(const Menu& menu, int maxClientes) {
+    string s = "===== FASE " + to_string(faseAtual) + " | MENU =====\n";
+    for (size_t i = 0; i < menu.itens.size(); i++) {
+        const Item& it = menu.itens[i];
+        string item = to_string(i + 1) + ") ";
+        if (it.categoria == 0)      item += "massa de " + MASSAS[it.indice];
+        else if (it.categoria == 1) item += "recheio de " + RECHEIOS[it.indice];
+        else                        item += "cobertura de " + COBERTURAS[it.indice];
+        if (i % 2 == 0 && i + 1 < menu.itens.size()) {
+            item.resize(36, ' ');                   // coluna da esquerda
+            s += item;
+        } else {
+            s += item + "\n";
+        }
     }
-    entradaFechada = true;
-}
+    s += "Produzir: digite 1 a 3 numeros (massa obrigatoria). Ex: 2 4\n";
+    s += "Jogar fora do estoque: x + numeros. Ex: x 2 4";
+    s += "\n----------------------------------------";
 
-bool proximaLinha(string& s, int ms) {
-    unique_lock<mutex> l(mtxEntrada);
-    if (!cvEntrada.wait_for(l, chrono::milliseconds(ms), [] { return !linhas.empty(); }))
-        return false;
-    s = linhas.front();
-    linhas.pop();
-    return true;
+    // limpa a tela; menu e painel ficam no topo e so o resto rola
+    int linhasMenu = count(s.begin(), s.end(), '\n') + 1;
+    {
+        lock_guard<mutex> l(mtxTela);
+        linhaPainel = linhasMenu + 1;
+        vagasPainel = maxClientes;
+        int inicioRolagem = linhaPainel + vagasPainel + N_ESTOQUE + 3;   // 2 titulos + separador
+        linhaMensagens = inicioRolagem;
+        cout << "\033[r\033[2J\033[H" << s
+             << "\033[" << inicioRolagem << "r"
+             << "\033[" << inicioRolagem << ";1H" << flush;
+    }
+    desenharPainel();
 }
