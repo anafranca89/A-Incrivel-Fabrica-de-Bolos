@@ -1,19 +1,34 @@
+#include "estado.h"
+#include "entrada.h"
+#include "fase.h"
+#include "tela.h"
+#include <cstdlib>
 #include <iostream>
-#include <vector>
 #include <thread>
 using namespace std;
 
-int main(){
-    // intro
-        // mostra instrucoes
+// "interface" do jogo
+void interface() {
+    thread(lerTeclado).detach();
+    cout << "\033[?1049h" << flush;                 // tela propria do jogo
+    while (vida > 0 && !entradaFechada) {
+        fase();
+        if (vida > 0 && !entradaFechada) {
+            imprimir("\nFase " + to_string(faseAtual) + " concluida!");
+            faseAtual++;
+            this_thread::sleep_for(chrono::seconds(3));
+        }
+    }
+    cout << "\033[r\033[?1049l";                   // volta ao terminal normal
+    imprimir("\nFIM DE JOGO. Pontuacao: " + to_string(pontuacao) +
+             " | Fase: " + to_string(faseAtual));
+}
 
-    // chama interface e suas fases
-         // chama funcao de interface (não é thread)
-         // variaveis do escopo da interface
-         // gera fases (não são outras threads)
-         // para quando vida chega a 0 (ou terminou fases se for finito)
 
-    // fim
-        // mostra pontuacao
-        // sai do programa
+
+int main() {
+#ifdef _WIN32
+    system("");        // ativa os codigos ANSI no console do Windows usados para a tela do menu não "mexer"
+#endif
+    interface();
 }

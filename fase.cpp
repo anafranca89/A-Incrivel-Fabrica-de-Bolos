@@ -1,39 +1,17 @@
-#include <iostream>
-#include <vector>
+#include "fase.h"
+#include "consumidor.h"
+#include "entrada.h"
+#include "menu.h"
+#include "produtor.h"
+#include "tela.h"
 #include <thread>
-#include <random>
-
+#include <vector>
 using namespace std;
 
-
-// ===================== GLOBAIS =====================
-const int N_ESTOQUE = 5; //maximo de bolos no estoque
-const vector<string> MASSAS     = vector<string> MASSAS = {"chocolate", "coco", "morango", "laranja", "cenoura"};
-const vector<string> RECHEIOS   = {"brigadeiro", "nutella", "coco", "ninho"};
-const vector<string> COBERTURAS = {"confete", "pasta americana", "ganache"};
-
-
-mutex mtxTela;
-void imprimir(const string& s) { lock_guard<mutex> l(mtxTela); cout << s << endl; } //impressão na tela é uma thread
-
-
-//======================================================
-
-
-
-
-struct Dificuldade {
-    int duracaoFase, paciencia, intervaloChegada, nroMaxConsumidores;
-    int nroMaxMassas, nroMaxRecheios, nroMaxCoberturas;
-    int pontosBase, bonusMaximo, tempoTravarProdutor, timeoutMutex;
-};
-
-
-// ===================== DIFICULDADE E MENU =====================
 Dificuldade gerarDificuldade(int fase) {
     Dificuldade d;
     d.duracaoFase         = 60000;                          // ms
-    d.paciencia           = max(10000, 27000 - 3000 * fase); // paciencia dos consumidores 
+    d.paciencia           = max(10000, 27000 - 3000 * fase);
     d.intervaloChegada    = max(3000, 9000 - 1000 * fase);
     d.nroMaxConsumidores  = min(6, 1 + fase);               // simultaneos
     d.nroMaxMassas        = min(5, 1 + fase);
@@ -46,38 +24,15 @@ Dificuldade gerarDificuldade(int fase) {
     return d;
 }
 
-struct Bolo {
-     int massa, recheio, cobertura; 
-    };  
- 
-struct Item {
-     int categoria, indice; // 0=massa 1=recheio 2=cobertura
- };           
-struct  struct Menu {
-    vector<int> massas, recheios, coberturas;     // disponiveis na fase (p/ consumidor)
-    vector<Item> itens;                           // embaralhado: numero = posicao + 1
-};
 
 
-
-int sortear(int a, int b) {                       // thread-safe
-    thread_local mt19937 gen(random_device{}());   // gera uma semente independente para cada thread
-    return uniform_int_distribution<int>(a, b)(gen); // pseudoaletório, no intervalo de A a B
-}
-
-vector vetor<int> escolher(int total, int qtd) {
+vector<int> escolher(int total, int qtd) {
     vector<int> v;
     for (int i = 0; i < total; i++) v.push_back(i);
     for (int i = total - 1; i > 0; i--) swap(v[i], v[sortear(0, i)]);
     v.resize(qtd);
     return v;
 }
-
-
-
-/*Decide a qtd de massas/recheio/coberturas que estarao disponiveis na fase. 
-Aleatoriamente escolhe os tipos a serem mostrados ao jogador
-*/
 
 Menu gerarMenu(int nroMassa, int nroRecheio, int nroCober) {
     Menu menu;
@@ -92,19 +47,56 @@ Menu gerarMenu(int nroMassa, int nroRecheio, int nroCober) {
     return menu;
 }
 
+void fase() {
+    Dificuldade d = gerarDificuldade(faseAtual);
+    Menu menu = gerarMenu(d.nroMaxMassas, d.nroMaxRecheios, d.nroMaxCoberturas);
 
-void mostrarMenu(const Menu& menu) {
-    string s = "\n------- MENU -------\n";
-    for (size_t i = 0; i < menu.itens.size(); i++) {
-        const Item& it = menu.itens[i];
-        s += to_string(i + 1) + ") ";
-        if (it.categoria == 0)      s += "massa de " + MASSAS[it.indice];
-        else if (it.categoria == 1) s += "recheio de " + RECHEIOS[it.indice];
-        else                        s += "cobertura de " + COBERTURAS[it.indice];
-        s += "\n";
+    // reinicializa estoque e semaforos
+    estoque.clear();
+    copiarEstoque();
+    sem_mutex.iniciar(1);
+    sem_empty.iniciar(N_ESTOQUE);
+    for (auto& s : sem_full) s.iniciar(0);
+    fimFase = false;
+
+    // so comeca a fase quando a janela comportar o menu + painel
+    /*Isso ajuda a jogabilidade, pro jogador conseguir ler o menu durante o jogo*/
+    int precisa = (menu.itens.size() + 1) / 2 + d.nroMaxConsumidores + N_ESTOQUE + 10;
+    string enter;
+    while (alturaTerminal() < precisa && !entradaFechada) {
+        imprimir("Janela pequena: " + to_string(alturaTerminal()) + " linhas, preciso de " +
+                 to_string(precisa) + ". Aumente a janela (ou diminua a fonte) e aperte Enter.");
+        while (!proximaLinha(enter, 100) && !entradaFechada) {}
     }
-    s += "Produzir: digite 1 a 3 numeros (massa obrigatoria). Ex: 2 4\n";
-    s += "Jogar fora do estoque: x + numeros. Ex: x 2 4";
-    imprimir(s);
-}
 
+    mostrarMenu(menu, d.nroMaxConsumidores);
+
+    thread tProdutor(produtor, menu, d);
+    vector<thread> consumidores;
+
+    auto fim = Relogio::now() + chrono::milliseconds(d.duracaoFase);
+    auto proximaChegada = Relogio::now();
+    int id = 1;
+
+    // depois do tempo da fase nao chega mais ninguem, mas o painel segue atualizando
+    while (!fimFase && !entradaFechada && (Relogio::now() < fim || consumidoresAtivos > 0)) {
+        if (Relogio::now() < fim && Relogio::now() >= proximaChegada && consumidoresAtivos < d.nroMaxConsumidores) {
+            Bolo p = {menu.massas[sortear(0, menu.massas.size() - 1)], -1, -1};
+            if (!menu.recheios.empty() && sortear(0, 1))
+                p.recheio = menu.recheios[sortear(0, menu.recheios.size() - 1)];
+            if (!menu.coberturas.empty() && sortear(0, 1))
+                p.cobertura = menu.coberturas[sortear(0, menu.coberturas.size() - 1)];
+
+            consumidoresAtivos++;
+            consumidores.emplace_back(consumidor, id++, p, d);
+            proximaChegada = Relogio::now() + chrono::milliseconds(d.intervaloChegada);
+        }
+        desenharPainel();
+        this_thread::sleep_for(chrono::milliseconds(200));
+    }
+
+    for (auto& t : consumidores) t.join();
+    fimFase = true;
+    tProdutor.join();
+    desenharPainel();          // estado final (vidas e pontos)
+}
